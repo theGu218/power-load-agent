@@ -5,3 +5,7 @@ fastapi
 uvicorn
 scikit-learn
 joblib
+sqlalchemy
+pymysql
+python-dotenv
+cryptography

@@ -56,3 +56,48 @@ def test_predict_missing_field(client):
     missing = dict(PAYLOAD)
     missing.pop("lag1")
     assert client.post("/predict", json=missing).status_code == 422
+
+
+def test_daily_ok(client):
+    r = client.get("/daily", params={"start": "2015-07-01", "end": "2015-07-03"})
+    assert r.status_code == 200
+    data = r.json()
+    assert len(data) == 3
+    assert data[0]["date"] == "2015-07-01"
+    assert data[0]["is_complete"] is True
+
+
+def test_daily_invalid_range(client):
+    r = client.get("/daily", params={"start": "2015-07-10", "end": "2015-07-01"})
+    assert r.status_code == 400
+
+
+def test_daily_not_found(client):
+    r = client.get("/daily", params={"start": "1999-01-01", "end": "1999-01-02"})
+    assert r.status_code == 404
+
+
+def test_anomalies_ok(client):
+    r = client.get(
+        "/anomalies",
+        params={"start": "2008-10-20", "end": "2008-10-20", "threshold": 25000},
+    )
+    assert r.status_code == 200
+    data = r.json()
+    assert len(data) == 1
+    assert data[0]["dt"] == "2008-10-20T14:00:00"
+    assert data[0]["diff_from_mean"] > 0
+
+
+def test_anomalies_bad_threshold(client):
+    r = client.get(
+        "/anomalies",
+        params={"start": "2008-10-20", "end": "2008-10-20", "threshold": -100},
+    )
+    assert r.status_code == 422
+
+
+def test_model_info(client):
+    r = client.get("/model_info")
+    assert r.status_code == 200
+    assert r.json()["model_type"] == "GradientBoostingRegressor"
