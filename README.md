@@ -47,7 +47,9 @@
 ├── src/train.py             建模：特征、基线、Ridge、GBR、保存模型
 ├── models/                  模型与指标（power_gb_model.pkl / metrics.json）
 ├── tests/test_api.py        接口测试（pytest，11 个用例）
-├── docs/data_dictionary.md  数据字典与业务口径（面向开发者与后续 Agent）
+├── docs/                    文档与未来 RAG 知识库
+│   ├── data_dictionary.md   数据字典与业务口径（面向开发者与后续 Agent）
+│   └── 数据处理记录.md       清洗过程、判断依据、最终结果
 ├── Dockerfile               容器化：python:3.12-slim + 依赖 + 代码
 ├── .dockerignore            构建上下文排除项（含 .env，防密码打进镜像）
 ├── .env.example             数据库连接配置模板（复制为 .env 使用）
@@ -59,10 +61,7 @@
 │   ├── init_mysql.sql       MySQL 8.0 建库（utf8mb4）与只读账号 power_reader 脚本
 │   ├── db_build.py          建库：三张表、导入数据、建索引、执行视图
 │   ├── query.py             命令行查询工具（执行 SQL 并打印结果）
-│   ├── views.sql            指标视图：daily_metrics / monthly_metrics / hourly_profile / season_profile
-│   ├── 练习.sql              基础查询：筛选、聚合、JOIN、子查询、CASE
-│   └── 练习2.sql             窗口函数指标：日级指标、移动平均、环比/同比
-├── 数据处理记录.md           清洗过程、判断依据、最终结果
+│   └── views.sql            指标视图：daily_metrics / monthly_metrics / hourly_profile / season_profile
 └── .gitignore
 ```
 
@@ -82,7 +81,7 @@
 | 极值处理 | **不删除**。最大值 25,695 MW（2008-10-20 14:00，单点跳升约 9,300 MW，疑似采集异常）；最小值 9,581 MW（2016-10-02 05:00，连续低负荷，真实事件） |
 | 最终行数 | **121,269**（28 天只有 23 行：24 个 DST 日 + 3 个普通缺口 + 首日 2004-10-01；末日 2018-08-03 只有 1 行） |
 
-完整过程与判断依据见 [`数据处理记录.md`](数据处理记录.md)。
+完整过程与判断依据见 [`docs/数据处理记录.md`](docs/数据处理记录.md)。
 
 ---
 
@@ -125,13 +124,15 @@ python sql/query.py --readonly "SELECT COUNT(*) FROM fact_load"
 
 也可以在 DBeaver 中直接连接 MySQL 8.0 的 `power_load` 库查看表、视图并运行 `EXPLAIN` 分析。
 
-已覆盖的查询：
+已封装的数据库脚本：
 
 | 文件 | 内容 |
 |---|---|
-| `sql/练习.sql` | `SELECT/WHERE/ORDER BY/LIMIT`、`GROUP BY/HAVING`、`JOIN`（INNER/LEFT/CROSS/自连接）、子查询、`CASE WHEN` |
-| `sql/练习2.sql` | 日级指标、7 天移动平均（`ROWS BETWEEN`）、月度环比与同比（`LAG`）、每年最高月份（`RANK`）、占比（`SUM() OVER`）、CTE 链、连续 3 天高负荷 |
-| `sql/views.sql` | 4 个视图：`daily_metrics`、`monthly_metrics`、`hourly_profile`、`season_profile` |
+| `sql/init_mysql.sql` | MySQL 8.0 建库（`utf8mb4`）与只读账号 `power_reader` 授权 |
+| `sql/db.py` | SQLAlchemy 统一连接池与 `.env` 双模切换（MySQL / SQLite） |
+| `sql/db_build.py` | 幂等建表、批量导入 12 万行数据、建索引并重建视图 |
+| `sql/views.sql` | 4 个指标视图：`daily_metrics`、`monthly_metrics`、`hourly_profile`、`season_profile` |
+| `sql/query.py` | 命令行 SQL 查询工具（支持 `--readonly` 只读模式） |
 
 ---
 
