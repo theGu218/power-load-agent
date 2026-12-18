@@ -5,7 +5,7 @@ from sklearn.metrics import mean_squared_error
 from sklearn.preprocessing import StandardScaler
 from sklearn.linear_model import Ridge
 from sklearn.pipeline import make_pipeline
-from sklearn.ensemble import GradientBoostingRegressor,HistGradientBoostingRegressor
+from sklearn.ensemble import GradientBoostingRegressor
 import joblib
 import json
 from pathlib import Path
@@ -124,8 +124,10 @@ results_ridge = pd.DataFrame({
     '只给日历特征': rmse_cal,
     '日历+滞后': rmse_cal_lag
 })
-results_ridge.loc['均值'] = results_ridge.mean()
-results_ridge.loc['标准差'] = results_ridge.std()
+ridge_mean = results_ridge.mean()
+ridge_std = results_ridge.std(ddof=0)
+results_ridge.loc['均值'] = ridge_mean
+results_ridge.loc['标准差'] = ridge_std
 
 print(results_ridge.round(2).to_string())
 #降了2156.3/508.5 = 4.24倍，这说明自回归特征比日历特征重要得多

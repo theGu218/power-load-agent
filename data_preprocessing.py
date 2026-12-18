@@ -1,4 +1,4 @@
-import numpy as np
+from pathlib import Path
 import pandas as pd
 
 df = pd.read_csv('AEP_hourly.csv')
@@ -81,7 +81,7 @@ keep='first' 规则确定、可复现，代价是 4 / 121,269 ≈ 0.0033% 的样
 
 
 
-d = df.sort_values('dt').drop_duplicates(subset='dt', keep='first').reset_index(drop=True)
+d = df.drop_duplicates(subset='dt', keep='first').reset_index(drop=True)
 print(d['dt'].diff().dt.total_seconds().div(3600).value_counts())
 
 # 不插值：27 个缺口里 24 个是夏令时切换造成的 —— 春季那天真实只有 23 小时（被跳过的
@@ -164,6 +164,7 @@ n_hours = 当天实际行数（DST 日 23/25）；had_duplicate = 那天源数�
 
 df_fact_load = d[['dt', 'AEP_MW']].rename(columns={'AEP_MW': 'aep_mw'})
 df_dim_date = d[['dt', 'date', 'year', 'month', 'hour', 'weekday', 'is_weekend', 'n_hours', 'had_duplicate']]
+Path('processed').mkdir(exist_ok=True)
 df_fact_load.to_parquet('processed/fact_load.parquet', index=False)
 df_dim_date.to_parquet('processed/dim_date.parquet', index=False)
 
