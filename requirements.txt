@@ -9,3 +9,5 @@ sqlalchemy
 pymysql
 python-dotenv
 cryptography
+openai
+chromadb
