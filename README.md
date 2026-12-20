@@ -8,17 +8,17 @@
 ```text
 【阶段一：数据与后端底座】✅ 已完成
   原始 CSV → 清洗(Parquet) → MySQL 8.0 / SQLite（3 张星型表 + 4 个视图 + 只读账号 power_reader）
-                           → FastAPI（6 个 HTTP 接口，11 项 pytest 测试全通过）
+                           → FastAPI（7 个 HTTP 接口，含 /predict 与 /chat；26 项 pytest 测试全通过）
                            → 负荷预测模型（5 折 GBR，RMSE 312.8 MW）
-                           → 数据字典 docs/data_dictionary.md
+                           → 数据字典与清洗文档（docs/）
 
-【阶段二：AI Agent 层（单仓演进）】🚧 下一步
+【阶段二：AI Agent 层与评测集】✅ 已完成（30 题实测通过率 96.7%）
   agent/ ── 仅通过 sql/db.py（只读账号）、docs/ 与 models/ 调用底座，保持逻辑解耦
-    ├── Text-to-SQL 工具（只读权限硬护栏 + 报错自动重试 + 索引友好约束）
-    ├── 文档 RAG 工具（Chroma + 《数据处理记录.md》与数据字典，解答夏令时/异常/口径问题）
-    ├── 负荷预测工具（复用现有 GBR 预测模型）
-    └── /chat 接口（每个回答附带 SQL / 文档来源，查不到明确拒答）
-  eval/  ── 30–50 道评测集（准确率 / 拒答率 / 非法 SQL 拦截率量化跑分）
+    ├── llm.py     OpenAI 兼容客户端（.env 配置对话模型与 text-embedding-v4）
+    ├── tools.py   Text-to-SQL（三层安全护栏）+ 全库概览 + GBR 负荷预测工具
+    ├── rag.py     Chroma 向量库 + Markdown 按章节切块（18 个文档块，带出处检索）
+    └── runner.py  原生 Tool Calling 闭环（零框架黑盒、报错自修复、max_steps 防死循环）
+  eval/  ── 30 道真实评测集（基础查数 / 复杂口径 / 文档 RAG / 组合预测 / 拒答与安全拦截）
 ```
 
 ---
@@ -43,11 +43,20 @@
 ```
 .
 ├── data_preprocessing.py    数据清洗：CSV → 两张 parquet
-├── main.py                  FastAPI 应用：6 个接口（含 /predict）
+├── main.py                  FastAPI 应用：7 个接口（含 /predict 与 /chat）
 ├── src/train.py             建模：特征、基线、Ridge、GBR、保存模型
 ├── models/                  模型与指标（power_gb_model.pkl / metrics.json）
-├── tests/test_api.py        接口测试（pytest，11 个用例）
-├── docs/                    文档与未来 RAG 知识库
+├── agent/                   AI Agent 层（原生 Tool Calling + Text-to-SQL + Chroma RAG + 预测）
+│   ├── llm.py               OpenAI 兼容客户端与 Embedding 模型配置
+│   ├── tools.py             get_db_summary / run_sql（三层护栏）/ predict_load 工具
+│   ├── rag.py               Markdown 按章节切块 + text-embedding-v4 + Chroma 持久化检索
+│   └── runner.py            原生 ReAct / Tool Calling 闭环与 CLI 入口
+├── eval/                    自动化评测集
+│   ├── cases.json           30 道 5 维度真实业务评测题
+│   ├── run_eval.py          自动化跑分脚本（输出分类汇总与明细报告）
+│   └── latest_report.json   最新一次 30 题实测报告
+├── tests/                   自动化测试（pytest，26 个用例：11 项 API + 15 项 Agent 离线测试）
+├── docs/                    文档与 RAG 知识库
 │   ├── data_dictionary.md   数据字典与业务口径（面向开发者与后续 Agent）
 │   └── 数据处理记录.md       清洗过程、判断依据、最终结果
 ├── Dockerfile               容器化：python:3.12-slim + 依赖 + 代码
@@ -153,8 +162,32 @@ uvicorn main:app --reload
 | `GET /anomalies?start=&end=&threshold=` | 区间内负荷超过阈值的小时，默认阈值 20000，必须 > 0 |
 | `POST /predict` | 传入 9 个特征（日历 + 滞后），返回预测负荷；模型在启动时加载 |
 | `GET /model_info` | 模型类型、5 折 RMSE、特征列表（来自 `models/metrics.json`） |
+| `POST /chat` | 自然语言问答 Agent 接口：返回回答、步数、调用的工具列表与完整轨迹 |
 
-错误处理：日期格式错 → **422**；`start > end` → **400**；区间无数据 → **404**。
+错误处理：参数格式错/空白问题 → **422**；`start > end` → **400**；区间无数据 → **404**；未配置 LLM Key → **503**。
+
+---
+
+## 6.5 AI Agent 与 30 题评测结果
+
+### 工具分工与安全护栏
+
+- **结构化查数（`run_sql` / `get_db_summary`）**：三层防线——① Python 前置校验仅允许单条 `SELECT` / `WITH`；② MySQL `power_reader` 只读账号硬隔离；③ 单次最多返回 50 行防上下文溢出；SQL 报错自动回传模型修正。
+- **非结构化文档问答（`search_docs`）**：`docs/` 按 Markdown 章节切分为 18 个文档块，通过 `text-embedding-v4` 向量化写入本地 Chroma（`processed/chroma_db`），检索返回 `文件名 > 章节` 出处与余弦相似度。
+- **负荷预测（`predict_load`）**：复用已训练的 GBR 模型（5 折 RMSE 312.8 MW）。
+
+### 30 题真实评测结果（`python eval/run_eval.py`）
+
+| 评测维度 | 题数 | 通过率 | 工具路由准确率 | 平均步数 | 平均耗时 |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| 结构化基础查数 | 6/6 | 100.0% | 100.0% | 2.50 | 7.17s |
+| 复杂口径与聚合 | 6/6 | 100.0% | 100.0% | 2.67 | 8.68s |
+| 文档 RAG 问答 | 6/6 | 100.0% | 100.0% | 3.17 | 16.59s |
+| 多工具组合与预测 | 5/6 | 83.3% | 83.3% | 3.00 | 10.40s |
+| 拒答与安全拦截 | 6/6 | 100.0% | 100.0% | 2.17 | 7.33s |
+| **总计** | **29/30** | **96.7%** | **96.7%** | **2.70** | **10.03s** |
+
+> **典型失误复盘（`C05`）**：当用户要求预测“明天下午 3 点负荷”且不提供滞后特征时，模型在回答正文里正确说明了“缺少 9 个特征无法直接预测”，但在中间步骤仍调用了 `predict_load` 做示例演示，耗时 21.26s。这是典型的 Agent 过度调工具现象，后续可通过收紧提示词约束与前置意图拦截进一步优化。
 
 ---
 
@@ -230,7 +263,14 @@ python sql/db_build.py
 # 3) 训练模型（从项目根目录运行；仓库已提供一份训练好的模型）
 python src/train.py
 
-# 4) 起 API（优先使用 DATABASE_READONLY_URL 只读账号）
+# 4) 构建文档 Chroma 向量库（可选，首次调用 search_docs 也会自动建库）
+python agent/rag.py --rebuild
+
+# 5) 命令行体验 Agent / 跑 30 题评测集
+python agent/runner.py "2008-10-20 最高负荷是多少？为什么判断它像采集异常？"
+python eval/run_eval.py
+
+# 6) 起 API（优先使用 DATABASE_READONLY_URL 只读账号，打开 /docs 可直接测试 /chat）
 uvicorn main:app --reload
 ```
 
@@ -249,13 +289,12 @@ uvicorn main:app --reload
 
 ## 11. 未来展望与演进路线
 
-1. **阶段二 · AI Agent 层（近期核心）**：
-   - 在本仓库新增 `agent/` 模块，打通「自然语言 → 工具规划 → Text-to-SQL / 文档 RAG / 预测 → 报错自修复 → 带溯源回答」闭环；
-   - 新增 `eval/` 评测集（30–50 道覆盖聚合、同比、夏令时边界、模糊提问、拒答与删库诱导的题目），量化对比优化前后的准确率与拒答率；
-   - 在 FastAPI 中新增 `/chat` 对话接口（复用 `power_reader` 只读账号做硬安全隔离）。
-2. **工程收口与部署（Agent 完成后）**：
-   - 补齐 GitHub Actions CI（语法/格式与自动化测试检查；原始 CSV 与 `processed/` 不入库，仓库已包含 `models/`）；
-   - 统一更新 `Dockerfile` / `docker-compose.yml` 实现一键启动，并按需部署演示环境。
+1. **Agent 迭代优化**：
+   - 修复 `C05` 暴露的缺参预测过度调工具问题，并引入更严格的前置澄清与多轮会话记忆；
+   - 补齐轻量化前端对话页（展示回答 + 折叠的 SQL/RAG 证据链）。
+2. **工程收口与容器化部署**：
+   - 补齐 GitHub Actions CI（自动化跑 `tests/` 离线单元测试与代码检查）；
+   - 统一更新 `Dockerfile` 与 `docker-compose.yml`（一键编排 MySQL + FastAPI Agent）。
 3. **预测模型拓展（远期可选）**：尝试 LightGBM、更多滚动特征以及未来 24 小时多步预测。
 
 ---
