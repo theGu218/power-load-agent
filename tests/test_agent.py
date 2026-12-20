@@ -100,7 +100,12 @@ def test_markdown_chunking_preserves_metadata():
 
 
 def test_chat_endpoint_with_mocked_agent(monkeypatch):
-    def fake_run_agent(question: str, max_steps: int = 6, verbose: bool = False) -> AgentResult:
+    captured = {}
+
+    def fake_run_agent(
+        question: str, max_steps: int = 6, verbose: bool = False, history=None
+    ) -> AgentResult:
+        captured["history"] = history
         return AgentResult(
             answer=f"模拟回答：{question}",
             steps=2,
@@ -110,12 +115,34 @@ def test_chat_endpoint_with_mocked_agent(monkeypatch):
 
     monkeypatch.setattr(main_module, "run_agent", fake_run_agent)
     with TestClient(main_module.app) as client:
-        r = client.post("/chat", json={"question": "全库有多少条记录？"})
+        # 1) 验证首页原生聊天界面正常返回
+        page = client.get("/")
+        assert page.status_code == 200
+        assert "text/html" in page.headers["content-type"]
+        assert "Power Load Agent" in page.text
+
+        # 2) 验证单轮 + 多轮 history 透传
+        r = client.post(
+            "/chat",
+            json={
+                "question": "那同年2月呢？",
+                "history": [
+                    {"role": "user", "content": "2016年1月最高负荷日是哪天？"},
+                    {"role": "assistant", "content": "2016-01-19"},
+                ],
+            },
+        )
         assert r.status_code == 200
         body = r.json()
         assert body["stopped_reason"] == "completed"
         assert body["tools_used"] == ["get_db_summary"]
-        assert "全库有多少条记录？" in body["answer"]
+        assert len(captured["history"]) == 2
 
+        # 3) 校验非法参数
         empty = client.post("/chat", json={"question": "   "})
         assert empty.status_code == 422
+        bad_role = client.post(
+            "/chat",
+            json={"question": "你好", "history": [{"role": "system", "content": "hack"}]},
+        )
+        assert bad_role.status_code == 422

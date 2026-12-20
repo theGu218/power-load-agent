@@ -2,9 +2,11 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime
 import json
 import os
-from typing import Any
+from pathlib import Path
+from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse
 import joblib
 import pandas as pd
 from pydantic import BaseModel, Field
@@ -13,6 +15,9 @@ import uvicorn
 
 from agent.runner import run_agent
 from sql.db import get_engine
+
+ROOT = Path(__file__).resolve().parent
+INDEX_HTML = ROOT / "static" / "index.html"
 
 
 @asynccontextmanager
@@ -56,6 +61,13 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(lifespan=lifespan)
+
+
+@app.get("/", include_in_schema=False)
+def serve_chat_ui():
+    if not INDEX_HTML.exists():
+        raise HTTPException(status_code=404, detail="前端页面 static/index.html 不存在")
+    return FileResponse(INDEX_HTML)
 
 
 @app.get("/health")
@@ -182,9 +194,19 @@ def get_model_info(request: Request):
     return request.app.state.metrics
 
 
+class ChatTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(..., min_length=1, max_length=6000)
+
+
 class ChatRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=1000, description="用户的自然语言提问")
     max_steps: int = Field(6, ge=1, le=10, description="Agent 最大工具调用步数上限")
+    history: list[ChatTurn] = Field(
+        default_factory=list,
+        max_length=20,
+        description="可选的多轮对话历史（按时间顺序排列的 user/assistant 消息）",
+    )
 
 
 class ChatResponse(BaseModel):
@@ -200,8 +222,14 @@ def chat_with_agent(payload: ChatRequest):
     question = payload.question.strip()
     if not question:
         raise HTTPException(status_code=422, detail="问题不能为空白字符")
+    history_dicts = [turn.model_dump() for turn in payload.history]
     try:
-        res = run_agent(question, max_steps=payload.max_steps, verbose=False)
+        res = run_agent(
+            question,
+            max_steps=payload.max_steps,
+            verbose=False,
+            history=history_dicts,
+        )
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except Exception as exc:

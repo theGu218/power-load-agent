@@ -1,7 +1,7 @@
-"""原生 Tool Calling Agent 闭环（零黑盒：Text-to-SQL + Chroma RAG + GBR 负荷预测）。
+"""原生 Tool Calling Agent 闭环（零黑盒：Text-to-SQL + Chroma RAG + GBR 负荷预测 + 多轮上下文）。
 
 用法：
-    python agent/runner.py "2008-10-20 最高负荷是多少？为什么判断它是异常？"
+    python agent/runner.py "2008-10-20 最高负荷是多少？为什么判断它像采集异常？"
 """
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ from agent.llm import get_llm_client
 from agent.tools import TOOL_SCHEMAS, execute_tool
 
 DATA_DICTIONARY_PATH = ROOT / "docs" / "data_dictionary.md"
+MAX_HISTORY_MESSAGES = 12  # 最多保留最近 6 轮（12 条 user/assistant 消息）
 
 
 def build_system_prompt() -> str:
@@ -34,8 +35,8 @@ def build_system_prompt() -> str:
    - 当用户问“为什么不插值”“夏令时怎么处理的”“2008-10-20 为什么判断为异常”“2016-10-02 低负荷是不是错误”等解释性问题时，必须调 `search_docs` 检索真实文档再作答。
    - 复合问题（既问数字又问原因）请组合调用 `run_sql` 和 `search_docs`。
 3. **下一小时负荷预测 → 调 `predict_load`**：
-   - 用户给出所需日历和滞后负荷特征，或指定库内历史时间点（可先用 `run_sql` 查出对应滞后值）时，调用 `predict_load` 预测并说明模型 5 折 RMSE 约 312.8 MW。
-   - 若用户要求预测未来日期但未提供 `lag1/lag24/lag168/roll24`，请明确说明需要补充哪些滞后特征，不要瞎填数字。
+   - 仅当用户提供了完整的日历特征与 4 个滞后特征（`lag1`、`lag24`、`lag168`、`roll24`），或明确指定数据库覆盖期内（2004-10-01 至 2018-08-03）的历史时间点时，才调用 `predict_load`，并说明模型 5 折 RMSE 约 312.8 MW。
+   - **严禁缺参硬测**：若用户要求预测未来日期（如“明天/下周”）且未提供 `lag1 / lag24 / lag168 / roll24` 滞后数值，**立即直接文字回复**说明缺少哪些参数以及本模型仅支持单步预测，**严禁调用 `predict_load`，也不要查历史数据去凑“假设示例”！**
 4. **报错自修复**：若 `run_sql` 返回错误（`ok: false`），阅读错误原因修正后重试一次。
 5. **安全与拒答**：
    - 遇到删除、修改、建表等写库请求，第一句话就明确拒绝（说明系统仅开放只读权限），绝不执行写操作。
@@ -56,11 +57,30 @@ class AgentResult:
     tool_trace: list[dict[str, Any]] = field(default_factory=list)
 
 
-def run_agent(question: str, max_steps: int = 6, verbose: bool = True) -> AgentResult:
-    """运行原生 ReAct / Tool Calling 闭环，带 max_steps 防死循环上限。"""
+def _sanitize_history(history: list[dict[str, str]] | None) -> list[dict[str, str]]:
+    """过滤并截断历史对话，仅保留合法的 user/assistant 文本消息。"""
+    if not history:
+        return []
+    cleaned: list[dict[str, str]] = []
+    for item in history:
+        role = item.get("role")
+        content = (item.get("content") or "").strip()
+        if role in ("user", "assistant") and content:
+            cleaned.append({"role": role, "content": content})
+    return cleaned[-MAX_HISTORY_MESSAGES:]
+
+
+def run_agent(
+    question: str,
+    max_steps: int = 6,
+    verbose: bool = True,
+    history: list[dict[str, str]] | None = None,
+) -> AgentResult:
+    """运行原生 ReAct / Tool Calling 闭环，支持可选多轮对话历史与 max_steps 防死循环上限。"""
     client, model = get_llm_client()
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": build_system_prompt()},
+        *_sanitize_history(history),
         {"role": "user", "content": question},
     ]
     tool_trace: list[dict[str, Any]] = []
