@@ -2,6 +2,7 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime
 import json
 import os
+from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, Request
 import joblib
@@ -10,6 +11,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 import uvicorn
 
+from agent.runner import run_agent
 from sql.db import get_engine
 
 
@@ -178,6 +180,42 @@ def predict_load(data: PredictRequest, request: Request):
 @app.get("/model_info")
 def get_model_info(request: Request):
     return request.app.state.metrics
+
+
+class ChatRequest(BaseModel):
+    question: str = Field(..., min_length=1, max_length=1000, description="用户的自然语言提问")
+    max_steps: int = Field(6, ge=1, le=10, description="Agent 最大工具调用步数上限")
+
+
+class ChatResponse(BaseModel):
+    answer: str
+    steps: int
+    stopped_reason: str
+    tools_used: list[str]
+    tool_trace: list[dict[str, Any]]
+
+
+@app.post("/chat", response_model=ChatResponse)
+def chat_with_agent(payload: ChatRequest):
+    question = payload.question.strip()
+    if not question:
+        raise HTTPException(status_code=422, detail="问题不能为空白字符")
+    try:
+        res = run_agent(question, max_steps=payload.max_steps, verbose=False)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502, detail=f"Agent 调用失败：{type(exc).__name__}"
+        ) from exc
+
+    return ChatResponse(
+        answer=res.answer,
+        steps=res.steps,
+        stopped_reason=res.stopped_reason,
+        tools_used=[item["tool"] for item in res.tool_trace],
+        tool_trace=res.tool_trace,
+    )
 
 
 if __name__ == "__main__":
